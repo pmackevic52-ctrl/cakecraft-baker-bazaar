@@ -1,4 +1,5 @@
-// Domain data and rules for CakeCraft orders. Pure and client-safe: the reducer is unit-tested.
+// Catalog and client-safe helpers for CakeCraft orders. Order rules themselves live in the database.
+import type { Tables } from "@/integrations/supabase/types";
 
 export type DessertType = "bento" | "classic" | "mousse" | "cupcakes";
 export type OrderStatus = "open" | "discussion" | "in_work";
@@ -58,55 +59,6 @@ export interface CakeSpec {
   deadline: string; // ISO date, yyyy-mm-dd
 }
 
-export interface ChatMessage {
-  id: number;
-  author: Author;
-  text: string;
-  time: string;
-}
-
-export interface Deal {
-  chefName: string;
-  verified: boolean;
-  mine: boolean;
-  price: number;
-  messages: ChatMessage[];
-}
-
-export interface Order {
-  id: string;
-  customer: string;
-  location: string;
-  mine: boolean;
-  spec: CakeSpec;
-  status: OrderStatus;
-  deal: Deal | null;
-}
-
-export type DocKind = "registration" | "medical";
-
-export interface ChefProfile {
-  name: string;
-  docs: Record<DocKind, string | null>;
-  verified: boolean;
-}
-
-export interface AppState {
-  orders: Order[];
-  chef: ChefProfile;
-  nextId: number;
-}
-
-export type Action =
-  | { type: "publish"; spec: CakeSpec }
-  | { type: "take"; orderId: string; price: number; message: string; time: string }
-  | { type: "message"; orderId: string; author: Author; text: string; time: string }
-  | { type: "confirm"; orderId: string }
-  | { type: "cancel"; orderId: string }
-  | { type: "setChefName"; name: string }
-  | { type: "setDoc"; doc: DocKind; fileName: string | null }
-  | { type: "submitVerification" };
-
 export function isDessertType(value: string): value is DessertType {
   return DESSERT_TYPES.some((t) => t.id === value);
 }
@@ -132,166 +84,107 @@ export function formatDate(iso: string): string {
   return `${Number(d)} ${month} ${y}`;
 }
 
-function mapOrder(state: AppState, orderId: string, fn: (order: Order) => Order): AppState {
-  return { ...state, orders: state.orders.map((o) => (o.id === orderId ? fn(o) : o)) };
+export interface Order {
+  id: string;
+  customerId: string | null;
+  customerName: string;
+  location: string;
+  spec: CakeSpec;
+  status: OrderStatus;
+  chefId: string | null;
+  chefName: string | null;
 }
 
-export function reducer(state: AppState, action: Action): AppState {
-  switch (action.type) {
-    case "publish": {
-      const order: Order = {
-        id: `o${state.nextId}`,
-        customer: "Вы",
-        location: "Брест",
-        mine: true,
-        spec: action.spec,
-        status: "open",
-        deal: null,
-      };
-      return { ...state, orders: [order, ...state.orders], nextId: state.nextId + 1 };
-    }
-    case "take": {
-      // Only verified chefs may bid, and only on orders that are free.
-      if (!state.chef.verified || !(action.price > 0)) return state;
-      return mapOrder(state, action.orderId, (o) => {
-        if (o.status !== "open") return o;
-        const text = action.message.trim() || "Здравствуйте! Готов(а) взяться за ваш заказ.";
-        return {
-          ...o,
-          status: "discussion",
-          deal: {
-            chefName: state.chef.name.trim() || "Кондитер",
-            verified: true,
-            mine: true,
-            price: action.price,
-            messages: [{ id: 1, author: "chef", text, time: action.time }],
-          },
-        };
-      });
-    }
-    case "message": {
-      const text = action.text.trim();
-      if (!text) return state;
-      return mapOrder(state, action.orderId, (o) => {
-        if (!o.deal) return o;
-        const message: ChatMessage = {
-          id: o.deal.messages.length + 1,
-          author: action.author,
-          text,
-          time: action.time,
-        };
-        return { ...o, deal: { ...o.deal, messages: [...o.deal.messages, message] } };
-      });
-    }
-    case "confirm":
-      return mapOrder(state, action.orderId, (o) =>
-        o.status === "discussion" && o.deal ? { ...o, status: "in_work" } : o,
-      );
-    case "cancel":
-      // Cancelling drops the chef and the chat and puts the order back in the feed.
-      return mapOrder(state, action.orderId, (o) =>
-        o.deal ? { ...o, status: "open", deal: null } : o,
-      );
-    case "setChefName":
-      return { ...state, chef: { ...state.chef, name: action.name } };
-    case "setDoc":
-      return {
-        ...state,
-        chef: { ...state.chef, docs: { ...state.chef.docs, [action.doc]: action.fileName } },
-      };
-    case "submitVerification": {
-      const { registration, medical } = state.chef.docs;
-      if (!registration || !medical) return state;
-      return { ...state, chef: { ...state.chef, verified: true } };
-    }
-  }
+export interface ChatMessage {
+  id: number;
+  author: Author;
+  body: string;
+  price: number | null;
+  createdAt: string;
 }
 
-export const initialState: AppState = {
-  nextId: 5,
-  chef: { name: "Мария Савчук", docs: { registration: null, medical: null }, verified: false },
-  orders: [
-    {
-      id: "o1",
-      customer: "Ольга",
-      location: "Брест, Центр",
-      mine: false,
-      status: "open",
-      deal: null,
-      spec: {
-        type: "classic",
-        size: "2 кг",
-        flavors: ["pistachio"],
-        texture: "airy",
-        color: "rose",
-        styles: ["Ягоды", "Надпись"],
-        inscription: "С днём рождения!",
-        deadline: "2026-12-24",
-      },
+export function toOrder(row: Tables<"orders">): Order {
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    customerName: row.customer_name,
+    location: row.location,
+    status: row.status === "discussion" || row.status === "in_work" ? row.status : "open",
+    chefId: row.chef_id,
+    chefName: row.chef_name,
+    spec: {
+      type: isDessertType(row.dessert_type) ? row.dessert_type : "classic",
+      size: row.size,
+      flavors: row.flavors,
+      texture: row.texture,
+      color: row.color,
+      styles: row.styles,
+      inscription: row.inscription,
+      deadline: row.deadline,
     },
-    {
-      id: "o2",
-      customer: "Дмитрий",
-      location: "Брест, Речица",
-      mine: false,
-      status: "open",
-      deal: null,
-      spec: {
-        type: "bento",
-        size: "450 г",
-        flavors: ["snickers"],
-        texture: "dense",
-        color: "chocolate",
-        styles: ["Минимализм", "Надпись"],
-        inscription: "Люблю тебя",
-        deadline: "2026-12-20",
-      },
-    },
-    {
-      id: "o3",
-      customer: "Кристина",
-      location: "Брест, Восток",
-      mine: false,
-      status: "discussion",
-      deal: {
-        chefName: "Алеся Ковальчук",
-        verified: true,
-        mine: false,
-        price: 120,
-        messages: [
-          { id: 1, author: "chef", text: "Здравствуйте! Сделаю муссовый с манго и маракуйей, зеркальная глазурь в голубых тонах. 120 BYN с доставкой по Бресту.", time: "14:02" },
-          { id: 2, author: "customer", text: "Добрый день! Звучит отлично. А можно акварельные разводы чуть нежнее, без ярких пятен?", time: "14:10" },
-          { id: 3, author: "chef", text: "Конечно, сделаю полупрозрачные переходы. Пришлю эскиз вечером.", time: "14:13" },
-        ],
-      },
-      spec: {
-        type: "mousse",
-        size: "1,5 кг",
-        flavors: ["mango"],
-        texture: "mousse",
-        color: "sky",
-        styles: ["Акварель"],
-        inscription: "",
-        deadline: "2026-12-31",
-      },
-    },
-    {
-      id: "o4",
-      customer: "Виктория",
-      location: "Брест, Ковалёво",
-      mine: false,
-      status: "open",
-      deal: null,
-      spec: {
-        type: "cupcakes",
-        size: "12 шт",
-        flavors: ["redvelvet", "vanilla"],
-        texture: "airy",
-        color: "lavender",
-        styles: ["Ягоды", "3D-декор"],
-        inscription: "",
-        deadline: "2027-01-07",
-      },
-    },
-  ],
+  };
+}
+
+export function toMessage(row: Tables<"messages">): ChatMessage {
+  return {
+    id: row.id,
+    author: row.author === "chef" ? "chef" : "customer",
+    body: row.body,
+    price: row.price,
+    createdAt: row.created_at,
+  };
+}
+
+// --- Constructor draft ---
+
+export interface Draft {
+  type: DessertType | null;
+  size: string | null;
+  flavors: string[];
+  texture: string | null;
+  color: string | null;
+  styles: string[];
+  inscription: string;
+  deadline: string;
+}
+
+export const emptyDraft: Draft = {
+  type: null,
+  size: null,
+  flavors: [],
+  texture: null,
+  color: null,
+  styles: [],
+  inscription: "",
+  deadline: "",
 };
+
+/** A flavor toggles on and off; at most MAX_FLAVORS can be combined. */
+export function toggleFlavor(flavors: string[], id: string): string[] {
+  if (flavors.includes(id)) return flavors.filter((f) => f !== id);
+  if (flavors.length >= MAX_FLAVORS) return flavors;
+  return [...flavors, id];
+}
+
+export function stepValid(draft: Draft, step: number): boolean {
+  if (step === 0) return draft.type !== null && draft.size !== null;
+  if (step === 1) return draft.flavors.length > 0;
+  if (step === 2) return draft.texture !== null;
+  return draft.color !== null && /^\d{4}-\d{2}-\d{2}$/.test(draft.deadline);
+}
+
+/** The order can be published only when every step is complete. */
+export function specFromDraft(draft: Draft): CakeSpec | null {
+  if (![0, 1, 2, 3].every((s) => stepValid(draft, s))) return null;
+  if (!draft.type || !draft.size || !draft.texture || !draft.color) return null;
+  return {
+    type: draft.type,
+    size: draft.size,
+    flavors: draft.flavors,
+    texture: draft.texture,
+    color: draft.color,
+    styles: draft.styles,
+    inscription: draft.inscription.trim().slice(0, 60),
+    deadline: draft.deadline,
+  };
+}
